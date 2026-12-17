@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GNM-v4 Face Studio — Webcam 3D Face Reconstruction & Identity Sculptor</title>
+  <meta name="description" content="Look at your face through your webcam and sculpt, morph, or generate a brand-new animated 3D human head with Google's GNM-v4 model." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main class="studio-shell">
+    <!-- Left / Main 3D Studio Stage -->
+    <section class="viewport-stage" aria-label="3D Head Studio Viewport">
+      <div id="canvas-container"></div>
+
+      <header class="stage-header">
+        <div class="brand-lockup">
+          <h1>GNM-v4 Face Studio</h1>
+          <p>Live webcam tracking &amp; parametric 3D identity sculptor</p>
+        </div>
+        <div id="status-chip" class="status-chip" role="status">
+          <span class="status-dot"></span>
+          <span id="status-text">Loading model...</span>
+        </div>
+      </header>
+
+      <!-- Floating Webcam PiP -->
+      <aside id="webcam-pip" class="webcam-pip hidden" aria-label="Webcam Preview">
+        <div id="webcam-video-wrap" class="webcam-video-wrap mirrored">
+          <video id="webcam-video" autoplay playsinline muted></video>
+          <canvas id="landmark-overlay"></canvas>
+          <div id="scan-overlay" class="scan-overlay">
+            <span>Scanning face...</span>
+            <div class="scan-bar-track">
+              <div id="scan-bar-fill" class="scan-bar-fill"></div>
+            </div>
+          </div>
+        </div>
+        <div class="webcam-pip-bar">
+          <span id="webcam-fps">-- FPS</span>
+          <div>
+            <button id="btn-toggle-mesh-overlay" class="pip-toggle" title="Toggle 68-landmark overlay">Points</button>
+            <button id="btn-hide-pip" class="pip-toggle" title="Hide preview">Hide</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Loading Overlay -->
+      <div id="loading-overlay" class="loading-overlay">
+        <div class="loading-title">Preparing GNM-v4 3D Head Model</div>
+        <div class="loading-bar">
+          <div id="loading-bar-fill" class="loading-bar-fill"></div>
+        </div>
+        <div id="loading-sub" class="loading-sub">Connecting...</div>
+      </div>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+      <!-- Bottom Action Dock -->
+      <nav class="action-dock" aria-label="Primary Controls">
+        <button id="btn-webcam" class="dock-btn primary">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+          <span id="btn-webcam-label">Start Webcam</span>
+        </button>
+
+        <button id="btn-scan-face" class="dock-btn" disabled title="Fit GNM-v4 identity to your face">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="11" r="3"/><path d="M8 17c1-1.5 2.5-2 4-2s3 .5 4 2"/></svg>
+          <span>Scan My Face</span>
+        </button>
+
+        <button id="btn-new-face" class="dock-btn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m5.6 5.6 2.1 2.1"/><path d="m16.3 16.3 2.1 2.1"/><path d="m18.4 5.6-2.1 2.1"/><path d="m7.7 16.3-2.1 2.1"/></svg>
+          <span>Build New Face</span>
+        </button>
+
+        <div class="dock-divider"></div>
+
+        <label class="dock-btn" title="Upload a face photo instead of webcam">
+          <input id="photo-upload-input" type="file" accept="image/*" hidden />
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+          <span>Photo</span>
+        </label>
+
+        <button id="btn-export-obj" class="dock-btn" title="Download current 3D face as Wavefront OBJ">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+          <span>Export .OBJ</span>
+        </button>
+      </nav>
+    </section>
+
+    <!-- Right Studio Inspector -->
+    <aside class="inspector-panel" aria-label="Sculpting and Tracking Controls">
+      <div class="panel-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="identity" role="tab" aria-selected="true">Identity</button>
+        <button class="tab-btn" data-tab="tracking" role="tab" aria-selected="false">Live Tracking</button>
+        <button class="tab-btn" data-tab="look" role="tab" aria-selected="false">Look &amp; Anatomy</button>
+      </div>
+
+      <div class="panel-body">
+        <!-- TAB 1: IDENTITY & MORPH -->
+        <div id="tab-identity" class="tab-pane active" role="tabpanel">
+          <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Identity Morph</span>
+              <span id="morph-readout" class="mono-value">New Face 100%</span>
+            </div>
+            <div class="morph-box">
+              <div class="morph-endpoints">
+                <span id="morph-left-label">Neutral Base</span>
+                <span>New Face</span>
+              </div>
+              <input id="slider-morph" type="range" min="-100" max="175" value="100" />
+              <div class="morph-endpoints">
+                <span>Anti-Face (-100%)</span>
+                <span>Caricature (+175%)</span>
+              </div>
+            </div>
+            <p id="scan-status-note" class="helper-note">
+              Start your webcam and click <strong>Scan My Face</strong> to capture your facial proportions, then blend or generate a brand-new 3D identity.
+            </p>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">Face Generators</span>
+            <div class="btn-grid">
+              <button id="btn-gen-new" class="ctrl-btn">Random New Face</button>
+              <button id="btn-gen-sibling" class="ctrl-btn">Remix From Me</button>
+              <button id="btn-gen-opposite" class="ctrl-btn">Opposite Identity</button>
+              <button id="btn-gen-reset" class="ctrl-btn subtle">Reset Neutral</button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Saved Face Slots</span>
+              <button id="btn-save-slot" class="pip-toggle">+ Save Current</button>
+            </div>
+            <div id="slots-row" class="slots-row">
+              <button class="slot-btn" data-slot="0"><strong>#1</strong><span>Empty</span></button>
+              <button class="slot-btn" data-slot="1"><strong>#2</strong><span>Empty</span></button>
+              <button class="slot-btn" data-slot="2"><strong>#3</strong><span>Empty</span></button>
+              <button class="slot-btn" data-slot="3"><strong>#4</strong><span>Empty</span></button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Anatomical Sculpting</span>
+              <button id="btn-zero-sculpt" class="pip-toggle">Zero</button>
+            </div>
+            <div id="sculpt-sliders" class="section-block" style="gap: 12px; padding-top: 0; border-top: none;"></div>
+          </div>
+        </div>
+
+        <!-- TAB 2: LIVE TRACKING & EXPRESSIONS -->
+        <div id="tab-tracking" class="tab-pane" role="tabpanel">
+          <div class="section-block">
+            <span class="section-label">Webcam Puppeteering</span>
+
+            <div class="toggle-row">
+              <div class="toggle-text">
+                <strong>Mirror Expressions</strong>
+                <span>Drive 68 OpenXR face &amp; lid shapes</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-expressions" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <div class="toggle-text">
+                <strong>Head Pose &amp; Eye Gaze</strong>
+                <span>Articulate neck, head, and eyeball joints</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-pose" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <div class="toggle-text">
+                <strong>Mirror Camera</strong>
+                <span>Flip left/right like a studio mirror</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-mirror" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Expression Intensity</span>
+                <span id="val-expr-intensity">1.05x</span>
+              </div>
+              <input id="slider-expr-intensity" type="range" min="0" max="180" value="105" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Temporal Smoothing</span>
+                <span id="val-smoothing">0.45</span>
+              </div>
+              <input id="slider-smoothing" type="range" min="0" max="88" value="45" />
+            </div>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">Live Telemetry</span>
+            <div class="expr-meters">
+              <div class="meter-item">
+                <span>Smile</span>
+                <div class="meter-track"><div id="meter-smile" class="meter-fill"></div></div>
+              </div>
+              <div class="meter-item">
+                <span>Jaw Drop</span>
+                <div class="meter-track"><div id="meter-jaw" class="meter-fill"></div></div>
+              </div>
+              <div class="meter-item">
+                <span>Brows Up</span>
+                <div class="meter-track"><div id="meter-brow" class="meter-fill"></div></div>
+              </div>
+              <div class="meter-item">
+                <span>Eye Blink</span>
+                <div class="meter-track"><div id="meter-blink" class="meter-fill"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Articulated Tongue &amp; Mouth</span>
+              <button id="btn-reset-tongue" class="pip-toggle">Reset</button>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Tongue Out</span><span id="val-tongue-out">0.00</span></div>
+              <input id="slider-tongue-out" type="range" min="0" max="100" value="0" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Tongue Left / Right</span><span id="val-tongue-lr">0.00</span></div>
+              <input id="slider-tongue-lr" type="range" min="-100" max="100" value="0" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Tongue Up / Down</span><span id="val-tongue-ud">0.00</span></div>
+              <input id="slider-tongue-ud" type="range" min="-100" max="100" value="0" />
+            </div>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">Expression Presets (Demo)</span>
+            <div class="btn-grid-3">
+              <button class="ctrl-btn preset-expr" data-preset="neutral">Neutral</button>
+              <button class="ctrl-btn preset-expr" data-preset="smile">Warm Smile</button>
+              <button class="ctrl-btn preset-expr" data-preset="surprise">Surprise</button>
+              <button class="ctrl-btn preset-expr" data-preset="wink">Wink</button>
+              <button class="ctrl-btn preset-expr" data-preset="tongue">Tongue Out</button>
+              <button class="ctrl-btn preset-expr" data-preset="pucker">Pucker</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: LOOK & ANATOMY -->
+        <div id="tab-look" class="tab-pane" role="tabpanel">
+          <div class="section-block">
+            <span class="section-label">Render Mode</span>
+            <div class="btn-grid">
+              <button class="ctrl-btn render-mode selected" data-mode="natural">Natural Skin</button>
+              <button class="ctrl-btn render-mode" data-mode="clay">Studio Clay</button>
+              <button class="ctrl-btn render-mode" data-mode="xray">X-Ray Inner Head</button>
+              <button class="ctrl-btn render-mode" data-mode="anatomy">Anatomical Map</button>
+              <button class="ctrl-btn render-mode" data-mode="wireframe">Wireframe</button>
+              <button id="btn-reset-camera" class="ctrl-btn subtle">Reset View</button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Skin Tone</span>
+              <button id="btn-match-skin" class="pip-toggle">Match Webcam</button>
+            </div>
+            <div id="skin-swatches" class="swatch-row"></div>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">Iris Color</span>
+            <div id="iris-swatches" class="swatch-row"></div>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">Studio Lighting</span>
+            <div class="btn-grid-3">
+              <button class="ctrl-btn light-preset selected" data-light="portrait">Portrait</button>
+              <button class="ctrl-btn light-preset" data-light="dramatic">Dramatic</button>
+              <button class="ctrl-btn light-preset" data-light="daylight">Daylight</button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <span class="section-label">Model Details</span>
+            <p class="helper-note">
+              17,821 vertices across cranial skin, bilateral eyeballs (sclera, iris, pupil, cornea), articulated upper &amp; lower teeth, gums, and tongue.
+            </p>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
