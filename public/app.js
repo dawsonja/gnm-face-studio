@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { loadGNMModel, eulerYXZToAxisAngle } from '/gnm-solver.js?v=5';
+import { loadGNMModel, eulerYXZToAxisAngle } from '/gnm-solver.js?v=6';
 import {
   MEDIAPIPE_TO_IBUG68,
   extractIbug68FromMediaPipe,
@@ -8,9 +8,9 @@ import {
   extractHeadPoseFromLandmarks,
   sampleSkinToneFromVideo,
   detectTongueFromVideo,
-} from '/mediapipe-bridge.js?v=5';
-import { createFedoraRig, FEDORA_STYLES } from '/fedora.js?v=5';
-import { createCigaretteRig } from '/cigarette.js?v=5';
+} from '/mediapipe-bridge.js?v=6';
+import { createFedoraRig, FEDORA_STYLES } from '/fedora.js?v=6';
+import { createCigaretteRig } from '/cigarette.js?v=6';
 
 // ---------------------------------------------------------------------------
 // Studio Palettes & Sculptor Controls
@@ -1189,24 +1189,11 @@ function animate(now) {
   eulerYXZToAxisAngle(smoothedPose.gazePitch, smoothedPose.gazeYaw, 0, jointRotations, 6);
   eulerYXZToAxisAngle(smoothedPose.gazePitch, smoothedPose.gazeYaw, 0, jointRotations, 9);
 
-  // 5. Evaluate GNM-v4 mesh + smooth normals and upload to GPU
+  // 5. Evaluate GNM-v4 mesh
   solver.evaluate(displayIdentity, smoothedExpression, jointRotations, headTranslation);
-  solver.computeNormals();
-  sharedGeo.attributes.position.needsUpdate = true;
-  sharedGeo.attributes.normal.needsUpdate = true;
 
-  // 6. Fit and rigidly follow GNM-v4 head joint with the 3D fedora
-  if (fedoraRig) {
-    fedoraRig.updateFitAndPose(solver, {
-      visible: fedoraState.visible,
-      scaleMul: fedoraState.scaleMul,
-      tiltPitchDeg: fedoraState.pitchDeg,
-      tiltRollDeg: fedoraState.rollDeg,
-      wireframe: currentRenderMode === 'wireframe',
-    });
-  }
-
-  // 7. Anchor 3D cigarette to live deformed lip vertices & animate smoke wisps
+  // 6. Anchor 3D cigarette INSIDE lip seam and smoothly wrap upper/lower lips around it
+  //    (runs BEFORE computeNormals so studio shading catches the curved lip contact!)
   if (cigaretteRig) {
     const puckerLIdx = solver.expressionIndex.get('lip_pucker_l');
     const puckerRIdx = solver.expressionIndex.get('lip_pucker_r');
@@ -1216,12 +1203,28 @@ function animate(now) {
     ) * 0.5;
     const jawVal = jawIdx !== undefined ? smoothedExpression[jawIdx] : 0;
 
-    cigaretteRig.update(solver, now, {
+    cigaretteRig.updateAndWrapLips(solver, now, {
       visible: cigState.visible,
       side: cigState.side,
       smokeEnabled: cigState.smokeEnabled && cigState.visible,
       jawDrop: jawVal,
       pucker: puckerVal,
+      wireframe: currentRenderMode === 'wireframe',
+    });
+  }
+
+  // Recompute smooth vertex normals AFTER lip wrap and upload to GPU
+  solver.computeNormals();
+  sharedGeo.attributes.position.needsUpdate = true;
+  sharedGeo.attributes.normal.needsUpdate = true;
+
+  // 7. Fit and rigidly follow GNM-v4 head joint with the 3D fedora
+  if (fedoraRig) {
+    fedoraRig.updateFitAndPose(solver, {
+      visible: fedoraState.visible,
+      scaleMul: fedoraState.scaleMul,
+      tiltPitchDeg: fedoraState.pitchDeg,
+      tiltRollDeg: fedoraState.rollDeg,
       wireframe: currentRenderMode === 'wireframe',
     });
   }

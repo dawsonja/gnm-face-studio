@@ -1,31 +1,33 @@
 /**
- * Procedurally sculpted 3D Cigarette prop with animated pulsing ember
- * and world-space rising 3D smoke wisps, anchored directly to live deformed
- * GNM-v4 lip vertices (tracks talking, smiling, jaw drop, and head pose).
+ * Procedurally sculpted 3D Cigarette prop with:
+ * - True inner-mouth lip-seam anchoring (filter tucked deep inside mouth behind lips)
+ * - Real-time 3D soft lip-wrapping deformation directly on GNM-v4's posed upper/lower lip
+ *   vertices so the lips organically part and cradle the cylinder (and release when jaw opens!)
+ * - Procedural cork-speckle filter, ringed paper, flaky ash, pulsing ember, and world-space smoke
  */
 
-// Exact GNM-v4 lip seam vertex pairs (upper lip, lower lip)
+// Exact GNM-v4 TRUE inner lip parting seam vertex pairs (y ≈ 232mm, verified from upper_lip / lower_lip groups)
 export const MOUTH_ANCHORS = {
   left: {
-    label: 'Left Corner',
-    upperVert: 4685,
-    lowerVert: 4595,
-    yawDeg: 18,
-    pitchDeg: 9,   // slight downward droop (+X rotation tilts +Z down)
+    label: 'Right Side',
+    upperVert: 4639,
+    lowerVert: 4635,
+    yawDeg: 16,
+    pitchDeg: 7,   // slight relaxed droop (+X rotation tilts +Z down)
   },
   center: {
     label: 'Center',
-    upperVert: 12271,
-    lowerVert: 12284,
+    upperVert: 12275,
+    lowerVert: 12281,
     yawDeg: 0,
-    pitchDeg: 7,
+    pitchDeg: 5,
   },
   right: {
-    label: 'Right Corner',
-    upperVert: 10813,
-    lowerVert: 10723,
-    yawDeg: -18,
-    pitchDeg: 9,
+    label: 'Left Side',
+    upperVert: 10767,
+    lowerVert: 10763,
+    yawDeg: -16,
+    pitchDeg: 7,
   },
 };
 
@@ -36,8 +38,8 @@ function createSoftSmokeTexture(THREE) {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0.0, 'rgba(225, 228, 235, 0.55)');
-  grad.addColorStop(0.45, 'rgba(205, 210, 220, 0.24)');
+  grad.addColorStop(0.0, 'rgba(225, 228, 235, 0.52)');
+  grad.addColorStop(0.45, 'rgba(205, 210, 220, 0.22)');
   grad.addColorStop(1.0, 'rgba(190, 195, 205, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -46,88 +48,193 @@ function createSoftSmokeTexture(THREE) {
   return tex;
 }
 
-export function createCigaretteRig(THREE) {
-  // Root group containing both the lip-anchored cigarette AND world-space smoke particles
-  const rootGroup = new THREE.Group();
+function createCorkTexture(THREE) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#cf8d48';
+  ctx.fillRect(0, 0, 64, 64);
+  for (let i = 0; i < 180; i++) {
+    const x = (i * 37) % 64;
+    const y = (i * 53) % 64;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(242, 195, 130, 0.45)' : 'rgba(148, 86, 36, 0.32)';
+    ctx.fillRect(x, y, 2 + (i % 3), 1 + (i % 2));
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
 
-  // Cigarette body group (positioned on live lip vertex, oriented by head worldR + natural droop)
+function createPaperTexture(THREE) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#efece4';
+  ctx.fillRect(0, 0, 64, 64);
+  // Subtle horizontal cigarette paper ribs
+  ctx.fillStyle = 'rgba(195, 190, 180, 0.26)';
+  for (let y = 0; y < 64; y += 3) {
+    ctx.fillRect(0, y, 64, 1);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createAshTexture(THREE) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#8b8884';
+  ctx.fillRect(0, 0, 64, 64);
+  for (let i = 0; i < 240; i++) {
+    const x = (i * 29) % 64;
+    const y = (i * 47) % 64;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(42, 40, 39, 0.65)' : 'rgba(218, 215, 210, 0.55)';
+    ctx.fillRect(x, y, 2 + (i % 3), 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Pre-computes mouth-region vertex indices classified cleanly into upper lip/skin
+ * vs lower lip/skin using GNM-v4's jaw_drop expression delta.
+ */
+function buildMouthWrapCache(solver) {
+  const jawIdx = solver.expressionIndex.get('jaw_drop');
+  const jawDy = new Float32Array(solver.numVertices);
+  if (jawIdx !== undefined) {
+    const comp = solver.expressionSparse[jawIdx];
+    for (let i = 0; i < comp.count; i++) {
+      jawDy[comp.indices[i]] = comp.deltas[i * 3 + 1];
+    }
+  }
+
+  const tv = solver.templateVertices;
+  const indices = [];
+  const isLowerFlags = [];
+  const influenceWeights = [];
+
+  for (let v = 0; v < solver.numVertices; v++) {
+    const p = solver.partIds[v];
+    // Include outer lips (1), mouth skin (0), and inner mouth sock (9)
+    if (p !== 0 && p !== 1 && p !== 9) continue;
+    const x = tv[v * 3];
+    const y = tv[v * 3 + 1];
+    const z = tv[v * 3 + 2];
+    if (Math.abs(x) > 0.036 || y < 0.208 || y > 0.252 || z < 0.104) continue;
+
+    // Sharp anatomical boundary: lower lip moves -25..-30mm on jaw_drop, upper moves -1..-5mm
+    const isLower = jawDy[v] < -0.012 ? 1 : 0;
+
+    // Full wrap weight on lips (1) and mouth_sock (9), smooth falloff into surrounding skin (0)
+    let weight = 1.0;
+    if (p === 0) {
+      const distFromSeamY = Math.abs(y - 0.232);
+      weight = Math.max(0, 1.0 - distFromSeamY / 0.018);
+      weight = weight * weight * (3 - 2 * weight); // smoothstep
+    }
+    if (weight < 0.02) continue;
+
+    indices.push(v);
+    isLowerFlags.push(isLower);
+    influenceWeights.push(weight);
+  }
+
+  return {
+    count: indices.length,
+    indices: Uint16Array.from(indices),
+    isLower: Uint8Array.from(isLowerFlags),
+    weights: Float32Array.from(influenceWeights),
+  };
+}
+
+export function createCigaretteRig(THREE) {
+  const rootGroup = new THREE.Group();
   const cigGroup = new THREE.Group();
   rootGroup.add(cigGroup);
 
-  // Inner mesh oriented along +Z (0 = lip contact point, -0.007m inside lips, +0.068m lit tip)
   const stick = new THREE.Group();
   cigGroup.add(stick);
 
-  const R = 0.0039; // 7.8 mm realistic diameter
+  const R = 0.0035; // Sleek realistic 7.0 mm cigarette diameter
 
-  // 1. Cork filter (-0.007m -> +0.015m)
-  const filterGeo = new THREE.CylinderGeometry(R, R * 0.98, 0.022, 20);
+  // 1. Cork filter tucked DEEP INSIDE the mouth (-20 mm behind seam -> +15 mm visible)
+  //    So the butt end is hidden behind the lips & teeth, never poking out in front of the lip!
+  const filterLen = 0.035;
+  const filterGeo = new THREE.CylinderGeometry(R, R * 0.96, filterLen, 22);
   filterGeo.rotateX(Math.PI / 2);
-  filterGeo.translate(0, 0, 0.004);
+  filterGeo.translate(0, 0, -0.0025); // spans z = [-0.020, +0.015]
   const filterMat = new THREE.MeshStandardMaterial({
-    color: 0xd08a46,
-    roughness: 0.78,
+    map: createCorkTexture(THREE),
+    color: 0xffffff,
+    roughness: 0.76,
     metalness: 0.0,
   });
   const filterMesh = new THREE.Mesh(filterGeo, filterMat);
 
-  // Subtle gold filter collar ring
-  const ringGeo = new THREE.CylinderGeometry(R * 1.015, R * 1.015, 0.0016, 20);
+  // Subtle gold filter collar ring at +15 mm
+  const ringGeo = new THREE.CylinderGeometry(R * 1.012, R * 1.012, 0.0014, 22);
   ringGeo.rotateX(Math.PI / 2);
   ringGeo.translate(0, 0, 0.0152);
   const ringMat = new THREE.MeshStandardMaterial({
-    color: 0xb89652,
-    roughness: 0.45,
+    color: 0xc29e58,
+    roughness: 0.4,
     metalness: 0.35,
   });
   const ringMesh = new THREE.Mesh(ringGeo, ringMat);
 
-  // 2. White cigarette paper (+0.015m -> +0.058m)
-  const paperGeo = new THREE.CylinderGeometry(R * 0.99, R, 0.043, 20);
+  // 2. White ribbed paper (+15 mm -> +58 mm)
+  const paperGeo = new THREE.CylinderGeometry(R * 0.99, R, 0.043, 22);
   paperGeo.rotateX(Math.PI / 2);
   paperGeo.translate(0, 0, 0.0365);
   const paperMat = new THREE.MeshStandardMaterial({
-    color: 0xebe7de,
-    roughness: 0.86,
+    map: createPaperTexture(THREE),
+    color: 0xffffff,
+    roughness: 0.85,
     metalness: 0.0,
   });
   const paperMesh = new THREE.Mesh(paperGeo, paperMat);
 
-  // 3. Glowing ember band (+0.058m -> +0.0615m)
-  const emberGeo = new THREE.CylinderGeometry(R * 0.95, R * 0.99, 0.0038, 20);
+  // 3. Glowing ember ring (+58 mm -> +60.6 mm)
+  const emberGeo = new THREE.CylinderGeometry(R * 0.94, R * 0.99, 0.0028, 22);
   emberGeo.rotateX(Math.PI / 2);
-  emberGeo.translate(0, 0, 0.0596);
+  emberGeo.translate(0, 0, 0.0593);
   const emberMat = new THREE.MeshStandardMaterial({
-    color: 0x2c1c18,
-    emissive: new THREE.Color(0xff3e0a),
-    emissiveIntensity: 1.8,
+    color: 0x331c14,
+    emissive: new THREE.Color(0xff420a),
+    emissiveIntensity: 1.9,
     roughness: 0.9,
   });
   const emberMesh = new THREE.Mesh(emberGeo, emberMat);
 
-  // 4. Tapered charred ash tip (+0.0615m -> +0.0685m)
-  const ashGeo = new THREE.CylinderGeometry(R * 0.62, R * 0.94, 0.0072, 16);
+  // 4. Flaky light-grey ash tip (+60.6 mm -> +67.2 mm)
+  const ashGeo = new THREE.CylinderGeometry(R * 0.68, R * 0.93, 0.0068, 18);
   ashGeo.rotateX(Math.PI / 2);
-  ashGeo.translate(0, 0, 0.065);
+  ashGeo.translate(0, 0, 0.064);
   const ashMat = new THREE.MeshStandardMaterial({
-    color: 0x4b4947,
-    emissive: new THREE.Color(0x881d05),
-    emissiveIntensity: 0.35,
+    map: createAshTexture(THREE),
+    color: 0xd0ccc6,
+    emissive: new THREE.Color(0x992004),
+    emissiveIntensity: 0.25,
     roughness: 0.98,
   });
   const ashMesh = new THREE.Mesh(ashGeo, ashMat);
 
-  // Subtle warm ember glow light right at the tip
-  const emberLight = new THREE.PointLight(0xff5a1f, 0.08, 0.14);
-  emberLight.position.set(0, 0, 0.067);
+  const emberLight = new THREE.PointLight(0xff5a1f, 0.07, 0.14);
+  emberLight.position.set(0, 0, 0.065);
 
-  // Invisible tip marker to read exact world-space smoke spawn point
   const tipMarker = new THREE.Object3D();
-  tipMarker.position.set(0, 0, 0.067);
+  tipMarker.position.set(0, 0, 0.066);
 
   stick.add(filterMesh, ringMesh, paperMesh, emberMesh, ashMesh, emberLight, tipMarker);
 
-  // 5. World-space animated rising smoke wisps (28 pooled sprites — zero per-frame allocations)
+  // 5. World-space rising 3D smoke wisps (28 pooled sprites)
   const smokeGroup = new THREE.Group();
   rootGroup.add(smokeGroup);
 
@@ -163,13 +270,17 @@ export function createCigaretteRig(THREE) {
   let nextPuffIdx = 0;
   let spawnAccum = 0;
   let lastTime = 0;
+  let mouthCache = null;
 
-  // Scratch math objects (zero GC)
+  // Scratch math objects (zero GC per frame)
   const headMat4 = new THREE.Matrix4();
   const headQuat = new THREE.Quaternion();
   const localQuat = new THREE.Quaternion();
   const localEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const tipWorldPos = new THREE.Vector3();
+  const axisRight = new THREE.Vector3();
+  const axisUp = new THREE.Vector3();
+  const axisFwd = new THREE.Vector3();
 
   function spawnPuff(origin, drawBoost) {
     const p = puffs[nextPuffIdx];
@@ -187,7 +298,12 @@ export function createCigaretteRig(THREE) {
     p.sprite.visible = true;
   }
 
-  function update(solver, nowMs, opts = {}) {
+  /**
+   * Positions the cigarette inside the lip parting seam, deforms the upper and lower
+   * GNM-v4 lip vertices smoothly around the cylinder (MUST be called BEFORE solver.computeNormals()),
+   * and animates ember + smoke wisps.
+   */
+  function updateAndWrapLips(solver, nowMs, opts = {}) {
     const {
       visible = true,
       side = 'left',
@@ -207,42 +323,123 @@ export function createCigaretteRig(THREE) {
     ashMat.wireframe = wireframe;
 
     if (visible && solver) {
+      if (!mouthCache) mouthCache = buildMouthWrapCache(solver);
+
       const anchor = MOUTH_ANCHORS[side] || MOUTH_ANCHORS.left;
       const pv = solver.posedVerts;
       const u3 = anchor.upperVert * 3;
       const l3 = anchor.lowerVert * 3;
 
-      // Rest primarily on the lower lip so jaw movement carries the cigarette naturally
-      const ax = pv[u3] * 0.30 + pv[l3] * 0.70;
-      const ay = pv[u3 + 1] * 0.30 + pv[l3 + 1] * 0.70;
-      const az = pv[u3 + 2] * 0.30 + pv[l3 + 2] * 0.70;
-      cigGroup.position.set(ax, ay, az);
-
       // Head rotation quaternion from GNM-v4 head joint (joint 1)
-      const R = solver.worldR;
+      const RMat = solver.worldR;
       headMat4.set(
-        R[9],  R[10], R[11], 0,
-        R[12], R[13], R[14], 0,
-        R[15], R[16], R[17], 0,
-        0,     0,     0,     1
+        RMat[9],  RMat[10], RMat[11], 0,
+        RMat[12], RMat[13], RMat[14], 0,
+        RMat[15], RMat[16], RMat[17], 0,
+        0,        0,        0,        1
       );
       headQuat.setFromRotationMatrix(headMat4);
 
-      // Natural lip corner angle + gentle downward droop when jaw opens
-      const pitchRad = ((anchor.pitchDeg + jawDrop * 16) * Math.PI) / 180;
+      // Cigarette orientation in world space (natural corner angle + slight jaw-drop droop)
+      const pitchRad = ((anchor.pitchDeg + jawDrop * 14) * Math.PI) / 180;
       const yawRad = (anchor.yawDeg * Math.PI) / 180;
       localEuler.set(pitchRad, yawRad, 0, 'YXZ');
       localQuat.setFromEuler(localEuler);
       cigGroup.quaternion.copy(headQuat).multiply(localQuat);
 
-      // Subtle animated ember glow (pulses warmer when puckering/drawing)
+      // Extract orthonormal cigarette axes in world space:
+      // axisRight = sideways across mouth, axisUp = up from lip seam, axisFwd = outward along cigarette
+      axisRight.set(1, 0, 0).applyQuaternion(cigGroup.quaternion);
+      axisUp.set(0, 1, 0).applyQuaternion(cigGroup.quaternion);
+      axisFwd.set(0, 0, 1).applyQuaternion(cigGroup.quaternion);
+
+      // Compute anchor right INSIDE the true lip parting seam!
+      // When mouth is closed, sits centered between upper & lower seam;
+      // when jaw drops, rides down with lower lip so upper lip parts cleanly away above it.
+      const lowerWeight = Math.min(0.88, 0.5 + jawDrop * 0.65);
+      const upperWeight = 1.0 - lowerWeight;
+      // Seat 1.5mm inward along -axisFwd so the lip edge wraps cleanly around the cork filter
+      const inset = 0.0015;
+      const ax = pv[u3] * upperWeight + pv[l3] * lowerWeight - axisFwd.x * inset;
+      const ay = pv[u3 + 1] * upperWeight + pv[l3 + 1] * lowerWeight - axisFwd.y * inset;
+      const az = pv[u3 + 2] * upperWeight + pv[l3 + 2] * lowerWeight - axisFwd.z * inset;
+      cigGroup.position.set(ax, ay, az);
+
+      // --- Real-Time 3D Lip-Wrap Soft Deformation on GNM-v4 posedVerts ---
+      // Smoothly parts upper lip vertices UP over the top of the cylinder and
+      // lower lip vertices DOWN under the bottom of the cylinder, with organic flesh falloff.
+      const rWrap = R + 0.00055; // 4.05 mm clearance radius (snug zero-clip lip grip)
+      const sideReach = 0.015;   // 15 mm lateral smooth blending along lips
+      const rx = axisRight.x, ry = axisRight.y, rz = axisRight.z;
+      const ux = axisUp.x,    uy = axisUp.y,    uz = axisUp.z;
+      const fx = axisFwd.x,   fy = axisFwd.y,   fz = axisFwd.z;
+
+      const mIdx = mouthCache.indices;
+      const mLo = mouthCache.isLower;
+      const mW = mouthCache.weights;
+      const mCount = mouthCache.count;
+
+      for (let i = 0; i < mCount; i++) {
+        const v3 = mIdx[i] * 3;
+        const dx = pv[v3] - ax;
+        const dy = pv[v3 + 1] - ay;
+        const dz = pv[v3 + 2] - az;
+
+        // Project into cigarette's local frame (u=side, v=up, w=along)
+        const w = dx * fx + dy * fy + dz * fz;
+        if (w < -0.018 || w > 0.016) continue;
+
+        const u = dx * rx + dy * ry + dz * rz;
+        const absU = Math.abs(u);
+        if (absU > sideReach) continue;
+
+        const v = dx * ux + dy * uy + dz * uz;
+
+        // Smooth cylindrical arch directly over/under cigarette + organic Gaussian cheek/lip shoulder
+        let archH;
+        if (absU < rWrap * 0.85) {
+          archH = Math.sqrt(Math.max(0, rWrap * rWrap - u * u));
+        } else {
+          const edgeVal = Math.sqrt(rWrap * rWrap - (rWrap * 0.85) * (rWrap * 0.85));
+          const tSide = (absU - rWrap * 0.85) / (sideReach - rWrap * 0.85);
+          archH = edgeVal * Math.exp(-tSide * tSide * 3.8);
+        }
+
+        // Smooth axial falloff deep inside mouth (-18mm) and out in front (+16mm)
+        const wFade = w < 0
+          ? Math.max(0, 1.0 + w / 0.018)
+          : Math.max(0, 1.0 - w / 0.016);
+        const targetH = archH * Math.min(1, wFade * 1.8) * mW[i];
+        if (targetH <= 1e-5) continue;
+
+        if (mLo[i] === 0) {
+          // Upper lip & upper mouth skin: push smoothly UP over the top of the cigarette
+          // Also apply gentle falloff for skin higher up toward nose so it stays plush, not stretched
+          if (v < targetH && v > -0.008) {
+            const push = (targetH - v);
+            pv[v3]     += ux * push + fx * push * 0.14;
+            pv[v3 + 1] += uy * push + fy * push * 0.14;
+            pv[v3 + 2] += uz * push + fz * push * 0.14;
+          }
+        } else {
+          // Lower lip & lower mouth skin: cradle smoothly DOWN beneath the cigarette
+          const targetLo = -targetH;
+          if (v > targetLo && v < 0.008) {
+            const push = (v - targetLo);
+            pv[v3]     -= ux * push - fx * push * 0.14;
+            pv[v3 + 1] -= uy * push - fy * push * 0.14;
+            pv[v3 + 2] -= uz * push - fz * push * 0.14;
+          }
+        }
+      }
+
+      // Animated ember glow (pulses warmer when puckering/inhaling)
       const drawBoost = Math.max(0, Math.min(1, pucker * 1.4));
       const flicker = 0.25 * Math.sin(nowMs * 0.007) + 0.12 * Math.sin(nowMs * 0.019);
-      emberMat.emissiveIntensity = 1.65 + flicker + drawBoost * 2.4;
-      ashMat.emissiveIntensity = 0.28 + drawBoost * 0.65;
-      emberLight.intensity = 0.06 + drawBoost * 0.14;
+      emberMat.emissiveIntensity = 1.7 + flicker + drawBoost * 2.5;
+      ashMat.emissiveIntensity = 0.22 + drawBoost * 0.55;
+      emberLight.intensity = 0.055 + drawBoost * 0.13;
 
-      // Update world matrices to read exact 3D tip location for smoke spawning
       cigGroup.updateMatrixWorld(true);
       tipMarker.getWorldPosition(tipWorldPos);
 
@@ -256,7 +453,7 @@ export function createCigaretteRig(THREE) {
       }
     }
 
-    // Step all active smoke puffs in world space (even briefly fading out after toggle off)
+    // Step world-space rising smoke wisps
     smokeGroup.visible = smokeEnabled;
     if (smokeEnabled) {
       for (let i = 0; i < NUM_PUFFS; i++) {
@@ -270,7 +467,6 @@ export function createCigaretteRig(THREE) {
           continue;
         }
         const t = p.age / p.life;
-        // Gentle buoyant upward drift with slow atmospheric curl
         const curlX = Math.sin(p.age * 2.8 + p.phase) * 0.018;
         const curlZ = Math.cos(p.age * 2.1 + p.phase) * 0.012;
         p.sprite.position.x += (p.vx + curlX) * dt;
@@ -280,16 +476,15 @@ export function createCigaretteRig(THREE) {
         const scale = p.baseScale + t * 0.042;
         p.sprite.scale.setScalar(scale);
 
-        // Smooth fade-in then long wispy fade-out
         const fadeIn = Math.min(1, t * 7.0);
         const fadeOut = Math.pow(1 - t, 1.45);
-        p.mat.opacity = 0.34 * fadeIn * fadeOut;
+        p.mat.opacity = 0.32 * fadeIn * fadeOut;
       }
     }
   }
 
   return {
     group: rootGroup,
-    update,
+    updateAndWrapLips,
   };
 }
