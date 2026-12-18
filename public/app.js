@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { loadGNMModel, eulerYXZToAxisAngle } from '/gnm-solver.js';
+import { loadGNMModel, eulerYXZToAxisAngle } from '/gnm-solver.js?v=4';
 import {
   MEDIAPIPE_TO_IBUG68,
   extractIbug68FromMediaPipe,
   mapBlendshapesToGNM,
-  extractHeadEulerFromMatrix,
+  extractHeadPoseFromLandmarks,
   sampleSkinToneFromVideo,
   detectTongueFromVideo,
-} from '/mediapipe-bridge.js';
+} from '/mediapipe-bridge.js?v=4';
+import { createFedoraRig, FEDORA_STYLES } from '/fedora.js?v=4';
 
 // ---------------------------------------------------------------------------
 // Studio Palettes & Sculptor Controls
@@ -98,6 +99,7 @@ let keyLight, fillLight, rimLight, hemiLight;
 let sharedGeo, skinMesh, innerMesh, corneaMesh;
 let skinMat, innerMat, corneaMat;
 let colorAttr;
+let fedoraRig = null;
 
 let baseIdentity = null;        // Neutral OR user's scanned face
 let targetNewIdentity = null;   // Generated / remixed target face
@@ -115,9 +117,10 @@ let smoothedExpression = null;
 let presetExpression = null;
 let tongueManual = { out: 0, lr: 0, ud: 0 };
 
-let targetPose = { pitch: 0, yaw: 0, roll: 0, gazePitch: 0, gazeYaw: 0 };
-let smoothedPose = { pitch: 0, yaw: 0, roll: 0, gazePitch: 0, gazeYaw: 0 };
+let targetPose = { pitch: 0, yaw: 0, roll: 0, gazePitch: 0, gazeYaw: 0, tx: 0, ty: 0 };
+let smoothedPose = { pitch: 0, yaw: 0, roll: 0, gazePitch: 0, gazeYaw: 0, tx: 0, ty: 0 };
 let jointRotations = new Float32Array(12);
+const headTranslation = new Float32Array(3);
 const zeroTranslation = new Float32Array(3);
 
 // Appearance state
@@ -125,6 +128,13 @@ let currentRenderMode = 'natural';
 let currentSkinHex = SKIN_PALETTE[1].hex;
 let currentIrisHex = IRIS_PALETTE[1].hex;
 let sampledWebcamSkinHex = null;
+let fedoraState = {
+  visible: true,
+  style: FEDORA_STYLES[0].id,
+  pitchDeg: -6,
+  rollDeg: 4,
+  scaleMul: 1.0,
+};
 
 // Tracking toggles & MediaPipe state
 let mirrorExpressions = true;
@@ -181,6 +191,7 @@ const el = {
   btnWebcamLabel: document.getElementById('btn-webcam-label'),
   btnScanFace: document.getElementById('btn-scan-face'),
   btnNewFace: document.getElementById('btn-new-face'),
+  btnFedora: document.getElementById('btn-fedora'),
   photoUploadInput: document.getElementById('photo-upload-input'),
   btnExportObj: document.getElementById('btn-export-obj'),
   btnToggleMeshOverlay: document.getElementById('btn-toggle-mesh-overlay'),
@@ -224,6 +235,16 @@ const el = {
   valTongueUd: document.getElementById('val-tongue-ud'),
   btnResetTongue: document.getElementById('btn-reset-tongue'),
 
+  toggleFedora: document.getElementById('toggle-fedora'),
+  fedoraSwatches: document.getElementById('fedora-swatches'),
+  valFedoraStyle: document.getElementById('val-fedora-style'),
+  sliderFedoraPitch: document.getElementById('slider-fedora-pitch'),
+  valFedoraPitch: document.getElementById('val-fedora-pitch'),
+  sliderFedoraRoll: document.getElementById('slider-fedora-roll'),
+  valFedoraRoll: document.getElementById('val-fedora-roll'),
+  sliderFedoraScale: document.getElementById('slider-fedora-scale'),
+  valFedoraScale: document.getElementById('val-fedora-scale'),
+
   skinSwatches: document.getElementById('skin-swatches'),
   irisSwatches: document.getElementById('iris-swatches'),
   btnMatchSkin: document.getElementById('btn-match-skin'),
@@ -253,7 +274,7 @@ function initThreeScene() {
   const w = el.container.clientWidth || window.innerWidth;
   const h = el.container.clientHeight || window.innerHeight;
   camera = new THREE.PerspectiveCamera(34, w / h, 0.05, 10);
-  camera.position.set(0, 0.285, 0.58);
+  camera.position.set(0, 0.305, 0.68);
 
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -263,7 +284,7 @@ function initThreeScene() {
   el.container.appendChild(renderer.domElement);
 
   controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, 0.268, 0.025);
+  controls.target.set(0, 0.285, 0.025);
   controls.enableDamping = true;
   controls.dampingFactor = 0.07;
   controls.minDistance = 0.30;
@@ -402,6 +423,10 @@ function buildGNMMeshes() {
   scene.add(innerMesh);
   scene.add(corneaMesh);
   scene.add(skinMesh);
+
+  fedoraRig = createFedoraRig(THREE);
+  fedoraRig.setStyle(fedoraState.style);
+  scene.add(fedoraRig.group);
 
   applyRenderMode(currentRenderMode);
 }
@@ -754,18 +779,23 @@ function processWebcamFrame(now) {
 
   drawLandmarksPiP(landmarks, latestTongue);
 
-  // 2. Live Head Pose -> GNM-v4 Neck & Head Joints
-  if (mirrorPose && result.facialTransformationMatrixes?.[0]?.data) {
-    const euler = extractHeadEulerFromMatrix(result.facialTransformationMatrixes[0].data, mirrorCamera);
-    targetPose.pitch = euler.pitch;
-    targetPose.yaw = euler.yaw;
-    targetPose.roll = euler.roll;
+  // 2. Live Head Pose & Subtle Translation -> GNM-v4 Neck & Head Joints
+  if (mirrorPose) {
+    const aspect = (el.webcamVideo.videoWidth || 640) / (el.webcamVideo.videoHeight || 480);
+    const pose = extractHeadPoseFromLandmarks(landmarks, aspect, mirrorCamera);
+    targetPose.pitch = pose.pitch;
+    targetPose.yaw = pose.yaw;
+    targetPose.roll = pose.roll;
+    targetPose.tx = pose.tx;
+    targetPose.ty = pose.ty;
     targetPose.gazePitch = gaze.gazePitch;
     targetPose.gazeYaw = gaze.gazeYaw;
   } else {
     targetPose.pitch = 0;
     targetPose.yaw = 0;
     targetPose.roll = 0;
+    targetPose.tx = 0;
+    targetPose.ty = 0;
     targetPose.gazePitch = 0;
     targetPose.gazeYaw = 0;
   }
@@ -1125,13 +1155,19 @@ function animate(now) {
     smoothedExpression[k] += (targetVal - smoothedExpression[k]) * exprAlpha;
   }
 
-  // 4. Smooth head & eyeball joint rotations
+  // 4. Smooth head & eyeball joint rotations + subtle head translation
   const poseAlpha = Math.max(0.12, exprAlpha * 0.85);
   smoothedPose.pitch += (targetPose.pitch - smoothedPose.pitch) * poseAlpha;
   smoothedPose.yaw += (targetPose.yaw - smoothedPose.yaw) * poseAlpha;
   smoothedPose.roll += (targetPose.roll - smoothedPose.roll) * poseAlpha;
   smoothedPose.gazePitch += (targetPose.gazePitch - smoothedPose.gazePitch) * poseAlpha;
   smoothedPose.gazeYaw += (targetPose.gazeYaw - smoothedPose.gazeYaw) * poseAlpha;
+  smoothedPose.tx += ((webcamActive ? targetPose.tx : 0) - smoothedPose.tx) * poseAlpha;
+  smoothedPose.ty += ((webcamActive ? targetPose.ty : 0) - smoothedPose.ty) * poseAlpha;
+
+  headTranslation[0] = smoothedPose.tx;
+  headTranslation[1] = smoothedPose.ty;
+  headTranslation[2] = 0;
 
   // Split head pose naturally: 35% neck (joint 0), 65% head (joint 1), eyes (joints 2 & 3)
   eulerYXZToAxisAngle(smoothedPose.pitch * 0.35, smoothedPose.yaw * 0.35, smoothedPose.roll * 0.35, jointRotations, 0);
@@ -1140,10 +1176,21 @@ function animate(now) {
   eulerYXZToAxisAngle(smoothedPose.gazePitch, smoothedPose.gazeYaw, 0, jointRotations, 9);
 
   // 5. Evaluate GNM-v4 mesh + smooth normals and upload to GPU
-  solver.evaluate(displayIdentity, smoothedExpression, jointRotations, zeroTranslation);
+  solver.evaluate(displayIdentity, smoothedExpression, jointRotations, headTranslation);
   solver.computeNormals();
   sharedGeo.attributes.position.needsUpdate = true;
   sharedGeo.attributes.normal.needsUpdate = true;
+
+  // 6. Fit and rigidly follow GNM-v4 head joint with the 3D fedora
+  if (fedoraRig) {
+    fedoraRig.updateFitAndPose(solver, {
+      visible: fedoraState.visible,
+      scaleMul: fedoraState.scaleMul,
+      tiltPitchDeg: fedoraState.pitchDeg,
+      tiltRollDeg: fedoraState.rollDeg,
+      wireframe: currentRenderMode === 'wireframe',
+    });
+  }
 
   controls.update();
   renderer.render(scene, camera);
@@ -1179,6 +1226,22 @@ function buildDynamicControls() {
       valSpan.textContent = (v >= 0 ? '+' : '') + v.toFixed(2);
     });
     el.sculptSliders.appendChild(row);
+  });
+
+  // Fedora style swatches
+  FEDORA_STYLES.forEach((item) => {
+    const btn = document.createElement('button');
+    btn.className = 'swatch' + (item.id === fedoraState.style ? ' selected' : '');
+    btn.style.background = item.swatch;
+    btn.title = item.name;
+    btn.dataset.hex = item.id;
+    btn.addEventListener('click', () => {
+      fedoraState.style = item.id;
+      if (fedoraRig) fedoraRig.setStyle(item.id);
+      if (el.valFedoraStyle) el.valFedoraStyle.textContent = item.name;
+      highlightSwatch(el.fedoraSwatches, item.id);
+    });
+    el.fedoraSwatches.appendChild(btn);
   });
 
   // Skin swatches
@@ -1244,6 +1307,31 @@ function bindEvents() {
   el.btnScanFace.addEventListener('click', startFaceScan);
   el.btnNewFace.addEventListener('click', () => buildNewFace('random'));
   el.photoUploadInput.addEventListener('change', handlePhotoUpload);
+
+  const syncFedoraToggle = (visible) => {
+    fedoraState.visible = visible;
+    el.toggleFedora.checked = visible;
+    el.btnFedora.classList.toggle('active', visible);
+  };
+  el.btnFedora.addEventListener('click', () => {
+    syncFedoraToggle(!fedoraState.visible);
+    showToast(fedoraState.visible ? 'Fedora on!' : 'Fedora removed.');
+  });
+  el.toggleFedora.addEventListener('change', () => {
+    syncFedoraToggle(el.toggleFedora.checked);
+  });
+  el.sliderFedoraPitch.addEventListener('input', () => {
+    fedoraState.pitchDeg = Number(el.sliderFedoraPitch.value);
+    el.valFedoraPitch.textContent = `${fedoraState.pitchDeg > 0 ? '+' : ''}${fedoraState.pitchDeg}°`;
+  });
+  el.sliderFedoraRoll.addEventListener('input', () => {
+    fedoraState.rollDeg = Number(el.sliderFedoraRoll.value);
+    el.valFedoraRoll.textContent = `${fedoraState.rollDeg > 0 ? '+' : ''}${fedoraState.rollDeg}°`;
+  });
+  el.sliderFedoraScale.addEventListener('input', () => {
+    fedoraState.scaleMul = Number(el.sliderFedoraScale.value) / 100;
+    el.valFedoraScale.textContent = `${fedoraState.scaleMul.toFixed(2)}x`;
+  });
 
   el.btnExportObj.addEventListener('click', () => {
     if (!solver) return;
@@ -1371,8 +1459,8 @@ function bindEvents() {
   });
 
   el.btnResetCamera.addEventListener('click', () => {
-    camera.position.set(0, 0.285, 0.58);
-    controls.target.set(0, 0.268, 0.025);
+    camera.position.set(0, 0.305, 0.68);
+    controls.target.set(0, 0.285, 0.025);
     controls.update();
   });
 }

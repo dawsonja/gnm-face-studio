@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
   <script type="importmap">
     {
       "imports": {
@@ -82,6 +82,11 @@
         <button id="btn-new-face" class="dock-btn">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m5.6 5.6 2.1 2.1"/><path d="m16.3 16.3 2.1 2.1"/><path d="m18.4 5.6-2.1 2.1"/><path d="m7.7 16.3-2.1 2.1"/></svg>
           <span>Build New Face</span>
+        </button>
+
+        <button id="btn-fedora" class="dock-btn active" title="Toggle 3D Fedora hat">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16c4 2 16 2 20 0"/><path d="M5 16c1-5 2-9 4-9 1.5 0 2 1 3 1s1.5-1 3-1c2 0 3 4 4 9"/></svg>
+          <span>Fedora</span>
         </button>
 
         <div class="dock-divider"></div>
@@ -294,6 +299,36 @@
         <!-- TAB 3: LOOK & ANATOMY -->
         <div id="tab-look" class="tab-pane" role="tabpanel">
           <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Fedora Headwear</span>
+              <span id="val-fedora-style" class="mono-value">Noir Charcoal</span>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-text">
+                <strong>Wear 3D Fedora</strong>
+                <span>Auto-tailors to your skull &amp; moves with head</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-fedora" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div id="fedora-swatches" class="swatch-row"></div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Forward / Back Tilt</span><span id="val-fedora-pitch">-6°</span></div>
+              <input id="slider-fedora-pitch" type="range" min="-22" max="16" value="-6" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Jaunty Side Tilt</span><span id="val-fedora-roll">+4°</span></div>
+              <input id="slider-fedora-roll" type="range" min="-20" max="20" value="4" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Hat Size Fit</span><span id="val-fedora-scale">1.00x</span></div>
+              <input id="slider-fedora-scale" type="range" min="88" max="118" value="100" />
+            </div>
+          </div>
+
+          <div class="section-block">
             <span class="section-label">Render Mode</span>
             <div class="btn-grid">
               <button class="ctrl-btn render-mode selected" data-mode="natural">Natural Skin</button>
@@ -338,6 +373,6 @@
     </aside>
   </main>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=4"></script>
 </body>
 </html>

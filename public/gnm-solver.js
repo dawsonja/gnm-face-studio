@@ -187,6 +187,62 @@ export class GNMSolver {
       this.corneaTriangles,
       this.skinTriangles.length + this.innerTriangles.length
     );
+
+    // Pre-cache upper cranium vertex indices for instant real-time headwear fitting
+    const bandList = [];
+    const topList = [];
+    for (let v = 0; v < V; v++) {
+      if (this.partIds[v] !== 0) continue;
+      const y = this.templateVertices[v * 3 + 1];
+      if (y >= 0.340 && y <= 0.365) bandList.push(v);
+      if (y >= 0.382) topList.push(v);
+    }
+    this.hatBandVerts = Uint16Array.from(bandList);
+    this.crownTopVerts = Uint16Array.from(topList);
+  }
+
+  /**
+   * Computes current bind-pose cranium measurements relative to the head joint (joint 1),
+   * allowing accessories like hats to auto-tailor to any morphed or scanned GNM-v4 identity.
+   */
+  getCraniumFit() {
+    const bv = this.bindVerts;
+    const band = this.hatBandVerts;
+    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9, sumY = 0;
+    for (let i = 0; i < band.length; i++) {
+      const o = band[i] * 3;
+      const x = bv[o], y = bv[o + 1], z = bv[o + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+      sumY += y;
+    }
+    const tops = this.crownTopVerts;
+    let maxY = -1e9;
+    for (let i = 0; i < tops.length; i++) {
+      const y = bv[tops[i] * 3 + 1];
+      if (y > maxY) maxY = y;
+    }
+
+    const headJx = this.bindJoints[3];
+    const headJy = this.bindJoints[4];
+    const headJz = this.bindJoints[5];
+
+    const bandY = band.length > 0 ? sumY / band.length : 0.352;
+    const rx = (maxX - minX) * 0.5;
+    const rz = (maxZ - minZ) * 0.5;
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+
+    return {
+      rx,
+      rz,
+      localX: cx - headJx,
+      localY: bandY - headJy,
+      localZ: cz - headJz,
+      crownClearance: maxY - bandY,
+    };
   }
 
   evaluate(identity, expression, rotations, translation) {
@@ -266,6 +322,13 @@ export class GNMSolver {
     const ty = translation ? translation[1] : 0;
     const tz = translation ? translation[2] : 0;
     if (!hasPose && tx === 0 && ty === 0 && tz === 0) {
+      for (let j = 0; j < J; j++) {
+        const r = j * 9;
+        this.worldR[r] = 1; this.worldR[r + 1] = 0; this.worldR[r + 2] = 0;
+        this.worldR[r + 3] = 0; this.worldR[r + 4] = 1; this.worldR[r + 5] = 0;
+        this.worldR[r + 6] = 0; this.worldR[r + 7] = 0; this.worldR[r + 8] = 1;
+      }
+      this.worldT.set(bindJoints);
       posedVerts.set(bindVerts);
       return posedVerts;
     }

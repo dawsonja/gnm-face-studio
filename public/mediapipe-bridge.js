@@ -155,14 +155,85 @@ export function mapBlendshapesToGNM(categories, exprIndex, outExpr, mirror = tru
 }
 
 /**
+ * Computes head pitch, yaw, roll (radians) and subtle translation (meters) directly
+ * from MediaPipe's 3D landmarks in GNM-v4 right-handed coordinates (+X right on screen,
+ * +Y up, +Z toward camera). Avoids any matrix row/column-major ambiguity.
+ */
+export function extractHeadPoseFromLandmarks(landmarks, aspectRatio = 4 / 3, mirror = true) {
+  if (!landmarks || landmarks.length < 460) {
+    return { pitch: 0, yaw: 0, roll: 0, tx: 0, ty: 0 };
+  }
+
+  // Convert normalized MediaPipe landmark to GNM-aligned right-handed 3D point
+  const pt = (idx) => {
+    const lm = landmarks[idx];
+    return [lm.x - 0.5, -(lm.y - 0.5) / aspectRatio, -lm.z];
+  };
+
+  const pForehead = pt(10);   // top of forehead
+  const pChin = pt(152);      // chin bottom
+  const pRightCheek = pt(234); // subject right temple/tragus (smaller x in raw image)
+  const pLeftCheek = pt(454);  // subject left temple/tragus (larger x in raw image)
+  const pNose = pt(1);
+
+  // Raw +X axis (subject right -> subject left) and +Y axis (chin -> forehead)
+  let rx = pLeftCheek[0] - pRightCheek[0];
+  let ry = pLeftCheek[1] - pRightCheek[1];
+  let rz = pLeftCheek[2] - pRightCheek[2];
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  rx /= rLen; ry /= rLen; rz /= rLen;
+
+  let ux = pForehead[0] - pChin[0];
+  let uy = pForehead[1] - pChin[1];
+  let uz = pForehead[2] - pChin[2];
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen; uy /= uLen; uz /= uLen;
+
+  // Forward axis (+Z toward camera) = right x up
+  let fx = ry * uz - rz * uy;
+  let fy = rz * ux - rx * uz;
+  let fz = rx * uy - ry * ux;
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  fx /= fLen; fy /= fLen; fz /= fLen;
+
+  const rawUpX = ux;
+  const rawUpY = uy;
+
+  // Re-orthogonalize up = forward x right so [R, U, F] is strictly orthonormal
+  ux = fy * rz - fz * ry;
+  uy = fz * rx - fx * rz;
+  uz = fx * ry - fy * rx;
+
+  const clamp = (v, lim) => Math.max(-lim, Math.min(lim, v));
+
+  // Neutral human forehead sits slightly behind chin (~0.08 rad offset); subtract gently
+  // When tilting head UP: nose (+Z) points UP => fy > 0 => GNM needs negative X-rotation => pitch < 0
+  const rawPitch = -Math.asin(Math.max(-0.95, Math.min(0.95, fy))) + 0.08;
+  // When turning nose right on mirrored screen: raw fx < 0 => GNM needs positive Y-rotation => yaw > 0
+  const rawYaw = (mirror ? -1 : 1) * Math.atan2(fx, Math.max(0.15, fz));
+  // When tilting top of head right on mirrored screen: raw rawUpX < 0 => GNM needs negative Z-rotation => roll < 0
+  const rawRoll = (mirror ? 1 : -1) * Math.atan2(rawUpX, Math.max(0.15, rawUpY));
+
+  // Subtle head translation so moving head up/down/left/right in camera frame follows naturally
+  const tx = clamp((mirror ? -1 : 1) * pNose[0] * 0.14, 0.055);
+  const ty = clamp(pNose[1] * 0.14, 0.055);
+
+  return {
+    pitch: clamp(rawPitch * 1.05, 0.58),
+    yaw: clamp(rawYaw * 1.0, 0.72),
+    roll: clamp(rawRoll * 0.95, 0.48),
+    tx,
+    ty,
+  };
+}
+
+/**
  * Extracts head pitch, yaw, roll (radians) from MediaPipe's 4x4 facial transformation matrix.
  */
 export function extractHeadEulerFromMatrix(mat4Data, mirror = true) {
   if (!mat4Data || mat4Data.length < 16) {
     return { pitch: 0, yaw: 0, roll: 0 };
   }
-  // Column-major 4x4 matrix from MediaPipe:
-  // r00=m[0], r10=m[1], r20=m[2], r01=m[4], r11=m[5], r21=m[6], r02=m[8], r12=m[9], r22=m[10]
   const m00 = mat4Data[0], m10 = mat4Data[1], m20 = mat4Data[2];
   const m11 = mat4Data[5], m21 = mat4Data[6];
   const m22 = mat4Data[10];
@@ -179,7 +250,6 @@ export function extractHeadEulerFromMatrix(mat4Data, mirror = true) {
     roll = 0;
   }
 
-  // Clamp to comfortable anatomical neck/head range and apply mirror sign
   const clamp = (v, lim) => Math.max(-lim, Math.min(lim, v));
   return {
     pitch: clamp(pitch * 0.85, 0.55),
