@@ -89,6 +89,11 @@
           <span>Fedora</span>
         </button>
 
+        <button id="btn-cigarette" class="dock-btn active" title="Toggle anti-smoking awareness cigarette prop">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 16h16v3H2z"/><path d="M22 16v3"/><path d="M18 12c0-2 2-2 2-4s-2-2-2-4"/><path d="M22 12c0-2 1-2 1-4"/></svg>
+          <span>Cigarette</span>
+        </button>
+
         <div class="dock-divider"></div>
 
         <label class="dock-btn" title="Upload a face photo instead of webcam">
@@ -329,6 +334,38 @@
           </div>
 
           <div class="section-block">
+            <div class="section-title-row">
+              <span class="section-label">Awareness Prop</span>
+              <span class="mono-value">Anti-Smoking</span>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-text">
+                <strong>Cigarette in Mouth</strong>
+                <span>Anchored to live lip &amp; jaw motion</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-cigarette" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-text">
+                <strong>Rising Smoke Wisps</strong>
+                <span>Animated 3D smoke trail from lit tip</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-cig-smoke" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="btn-grid-3">
+              <button class="ctrl-btn cig-side" data-side="right">Left Side</button>
+              <button class="ctrl-btn cig-side" data-side="center">Center</button>
+              <button class="ctrl-btn cig-side selected" data-side="left">Right Side</button>
+            </div>
+          </div>
+
+          <div class="section-block">
             <span class="section-label">Render Mode</span>
             <div class="btn-grid">
               <button class="ctrl-btn render-mode selected" data-mode="natural">Natural Skin</button>
@@ -373,6 +410,6 @@
     </aside>
   </main>
 
-  <script type="module" src="/app.js?v=4"></script>
+  <script type="module" src="/app.js?v=5"></script>
 </body>
 </html>

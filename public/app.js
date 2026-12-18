@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { loadGNMModel, eulerYXZToAxisAngle } from '/gnm-solver.js?v=4';
+import { loadGNMModel, eulerYXZToAxisAngle } from '/gnm-solver.js?v=5';
 import {
   MEDIAPIPE_TO_IBUG68,
   extractIbug68FromMediaPipe,
@@ -8,8 +8,9 @@ import {
   extractHeadPoseFromLandmarks,
   sampleSkinToneFromVideo,
   detectTongueFromVideo,
-} from '/mediapipe-bridge.js?v=4';
-import { createFedoraRig, FEDORA_STYLES } from '/fedora.js?v=4';
+} from '/mediapipe-bridge.js?v=5';
+import { createFedoraRig, FEDORA_STYLES } from '/fedora.js?v=5';
+import { createCigaretteRig } from '/cigarette.js?v=5';
 
 // ---------------------------------------------------------------------------
 // Studio Palettes & Sculptor Controls
@@ -100,6 +101,7 @@ let sharedGeo, skinMesh, innerMesh, corneaMesh;
 let skinMat, innerMat, corneaMat;
 let colorAttr;
 let fedoraRig = null;
+let cigaretteRig = null;
 
 let baseIdentity = null;        // Neutral OR user's scanned face
 let targetNewIdentity = null;   // Generated / remixed target face
@@ -134,6 +136,11 @@ let fedoraState = {
   pitchDeg: -6,
   rollDeg: 4,
   scaleMul: 1.0,
+};
+let cigState = {
+  visible: true,
+  side: 'left',
+  smokeEnabled: true,
 };
 
 // Tracking toggles & MediaPipe state
@@ -192,6 +199,7 @@ const el = {
   btnScanFace: document.getElementById('btn-scan-face'),
   btnNewFace: document.getElementById('btn-new-face'),
   btnFedora: document.getElementById('btn-fedora'),
+  btnCigarette: document.getElementById('btn-cigarette'),
   photoUploadInput: document.getElementById('photo-upload-input'),
   btnExportObj: document.getElementById('btn-export-obj'),
   btnToggleMeshOverlay: document.getElementById('btn-toggle-mesh-overlay'),
@@ -244,6 +252,9 @@ const el = {
   valFedoraRoll: document.getElementById('val-fedora-roll'),
   sliderFedoraScale: document.getElementById('slider-fedora-scale'),
   valFedoraScale: document.getElementById('val-fedora-scale'),
+
+  toggleCigarette: document.getElementById('toggle-cigarette'),
+  toggleCigSmoke: document.getElementById('toggle-cig-smoke'),
 
   skinSwatches: document.getElementById('skin-swatches'),
   irisSwatches: document.getElementById('iris-swatches'),
@@ -427,6 +438,9 @@ function buildGNMMeshes() {
   fedoraRig = createFedoraRig(THREE);
   fedoraRig.setStyle(fedoraState.style);
   scene.add(fedoraRig.group);
+
+  cigaretteRig = createCigaretteRig(THREE);
+  scene.add(cigaretteRig.group);
 
   applyRenderMode(currentRenderMode);
 }
@@ -1192,6 +1206,26 @@ function animate(now) {
     });
   }
 
+  // 7. Anchor 3D cigarette to live deformed lip vertices & animate smoke wisps
+  if (cigaretteRig) {
+    const puckerLIdx = solver.expressionIndex.get('lip_pucker_l');
+    const puckerRIdx = solver.expressionIndex.get('lip_pucker_r');
+    const puckerVal = (
+      (puckerLIdx !== undefined ? smoothedExpression[puckerLIdx] : 0) +
+      (puckerRIdx !== undefined ? smoothedExpression[puckerRIdx] : 0)
+    ) * 0.5;
+    const jawVal = jawIdx !== undefined ? smoothedExpression[jawIdx] : 0;
+
+    cigaretteRig.update(solver, now, {
+      visible: cigState.visible,
+      side: cigState.side,
+      smokeEnabled: cigState.smokeEnabled && cigState.visible,
+      jawDrop: jawVal,
+      pucker: puckerVal,
+      wireframe: currentRenderMode === 'wireframe',
+    });
+  }
+
   controls.update();
   renderer.render(scene, camera);
 }
@@ -1331,6 +1365,28 @@ function bindEvents() {
   el.sliderFedoraScale.addEventListener('input', () => {
     fedoraState.scaleMul = Number(el.sliderFedoraScale.value) / 100;
     el.valFedoraScale.textContent = `${fedoraState.scaleMul.toFixed(2)}x`;
+  });
+
+  const syncCigToggle = (visible) => {
+    cigState.visible = visible;
+    el.toggleCigarette.checked = visible;
+    el.btnCigarette.classList.toggle('active', visible);
+  };
+  el.btnCigarette.addEventListener('click', () => {
+    syncCigToggle(!cigState.visible);
+    showToast(cigState.visible ? 'Anti-smoking prop on.' : 'Prop removed.');
+  });
+  el.toggleCigarette.addEventListener('change', () => {
+    syncCigToggle(el.toggleCigarette.checked);
+  });
+  el.toggleCigSmoke.addEventListener('change', () => {
+    cigState.smokeEnabled = el.toggleCigSmoke.checked;
+  });
+  document.querySelectorAll('.cig-side').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      cigState.side = btn.dataset.side;
+      document.querySelectorAll('.cig-side').forEach((b) => b.classList.toggle('selected', b === btn));
+    });
   });
 
   el.btnExportObj.addEventListener('click', () => {
