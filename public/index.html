@@ -192,6 +192,17 @@
 
             <div class="toggle-row">
               <div class="toggle-text">
+                <strong>Webcam Tongue Tracking</strong>
+                <span>Detect sticking tongue out &amp; direction</span>
+              </div>
+              <label class="switch">
+                <input id="toggle-tongue-track" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="toggle-row">
+              <div class="toggle-text">
                 <strong>Mirror Camera</strong>
                 <span>Flip left/right like a studio mirror</span>
               </div>
@@ -207,6 +218,14 @@
                 <span id="val-expr-intensity">1.05x</span>
               </div>
               <input id="slider-expr-intensity" type="range" min="0" max="180" value="105" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Tongue Sensitivity</span>
+                <span id="val-tongue-sens">1.05x</span>
+              </div>
+              <input id="slider-tongue-sens" type="range" min="50" max="180" value="105" />
             </div>
 
             <div class="slider-row">
@@ -234,8 +253,8 @@
                 <div class="meter-track"><div id="meter-brow" class="meter-fill"></div></div>
               </div>
               <div class="meter-item">
-                <span>Eye Blink</span>
-                <div class="meter-track"><div id="meter-blink" class="meter-fill"></div></div>
+                <span>Tongue Out</span>
+                <div class="meter-track"><div id="meter-tongue" class="meter-fill"></div></div>
               </div>
             </div>
           </div>

@@ -7,6 +7,7 @@ import {
   mapBlendshapesToGNM,
   extractHeadEulerFromMatrix,
   sampleSkinToneFromVideo,
+  detectTongueFromVideo,
 } from '/mediapipe-bridge.js';
 
 // ---------------------------------------------------------------------------
@@ -128,10 +129,13 @@ let sampledWebcamSkinHex = null;
 // Tracking toggles & MediaPipe state
 let mirrorExpressions = true;
 let mirrorPose = true;
+let trackTongueWebcam = true;
 let mirrorCamera = true;
 let expressionIntensity = 1.05;
+let tongueSensitivity = 1.05;
 let smoothingAlpha = 0.45;
 let showLandmarkOverlay = true;
+let latestTongue = { out: 0, left: 0, right: 0, up: 0, down: 0, cx: 0, cy: 0, detected: false };
 
 let mpModule = null;
 let videoLandmarker = null;
@@ -198,16 +202,19 @@ const el = {
 
   toggleExpressions: document.getElementById('toggle-expressions'),
   togglePose: document.getElementById('toggle-pose'),
+  toggleTongueTrack: document.getElementById('toggle-tongue-track'),
   toggleMirror: document.getElementById('toggle-mirror'),
   sliderExprIntensity: document.getElementById('slider-expr-intensity'),
   valExprIntensity: document.getElementById('val-expr-intensity'),
+  sliderTongueSens: document.getElementById('slider-tongue-sens'),
+  valTongueSens: document.getElementById('val-tongue-sens'),
   sliderSmoothing: document.getElementById('slider-smoothing'),
   valSmoothing: document.getElementById('val-smoothing'),
 
   meterSmile: document.getElementById('meter-smile'),
   meterJaw: document.getElementById('meter-jaw'),
   meterBrow: document.getElementById('meter-brow'),
-  meterBlink: document.getElementById('meter-blink'),
+  meterTongue: document.getElementById('meter-tongue'),
 
   sliderTongueOut: document.getElementById('slider-tongue-out'),
   valTongueOut: document.getElementById('val-tongue-out'),
@@ -624,7 +631,7 @@ function stopWebcam() {
   setStatus('Studio ready');
 }
 
-function drawLandmarksPiP(landmarks) {
+function drawLandmarksPiP(landmarks, tongue) {
   const canvas = el.landmarkOverlay;
   const video = el.webcamVideo;
   if (!showLandmarkOverlay || !landmarks) {
@@ -648,6 +655,19 @@ function drawLandmarksPiP(landmarks) {
     ctx.arc(x, y, isScanning ? 2.4 : 1.7, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // Highlight detected tongue tip on PiP
+  if (tongue && tongue.detected && tongue.out > 0.1) {
+    const tx = tongue.cx * canvas.width;
+    const ty = tongue.cy * canvas.height;
+    ctx.beginPath();
+    ctx.arc(tx, ty, 4.5 + tongue.out * 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(240, 105, 130, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
 }
 
 function processWebcamFrame(now) {
@@ -669,14 +689,24 @@ function processWebcamFrame(now) {
 
   const landmarks = result.faceLandmarks?.[0];
   latestLandmarks = landmarks || null;
-  drawLandmarksPiP(landmarks);
 
-  if (!landmarks) return;
+  if (!landmarks) {
+    latestTongue = { out: 0, left: 0, right: 0, up: 0, down: 0, cx: 0, cy: 0, detected: false };
+    drawLandmarksPiP(null, null);
+    return;
+  }
 
   // 1. Live Blendshapes -> GNM-v4 68 OpenXR Expressions + Gaze
   let gaze = { gazePitch: 0, gazeYaw: 0 };
+  let jawOpenScore = 0;
   if (result.faceBlendshapes?.[0]?.categories) {
     const cats = result.faceBlendshapes[0].categories;
+    for (let i = 0; i < cats.length; i++) {
+      if (cats[i].categoryName === 'jawOpen') {
+        jawOpenScore = cats[i].score;
+        break;
+      }
+    }
     if (mirrorExpressions) {
       gaze = mapBlendshapesToGNM(
         cats,
@@ -688,8 +718,41 @@ function processWebcamFrame(now) {
     } else {
       targetExpression.fill(0);
     }
-    updateTelemetryMeters(cats);
+
+    // 1b. Live Webcam Tongue Detection (MediaPipe doesn't provide tongue blendshapes)
+    if (mirrorExpressions && trackTongueWebcam) {
+      latestTongue = detectTongueFromVideo(
+        el.webcamVideo,
+        landmarks,
+        jawOpenScore,
+        mirrorCamera,
+        tongueSensitivity
+      );
+      const setExpr = (name, val) => {
+        const idx = solver.expressionIndex.get(name);
+        if (idx !== undefined) targetExpression[idx] = val;
+      };
+      setExpr('tongue_out', latestTongue.out);
+      setExpr('tongue_left', latestTongue.left);
+      setExpr('tongue_right', latestTongue.right);
+      setExpr('tongue_up', latestTongue.up);
+      setExpr('tongue_down', latestTongue.down);
+
+      // Keep jaw open enough so sticking tongue out clears teeth cleanly
+      if (latestTongue.out > 0.2) {
+        const jawIdx = solver.expressionIndex.get('jaw_drop');
+        if (jawIdx !== undefined) {
+          targetExpression[jawIdx] = Math.max(targetExpression[jawIdx], latestTongue.out * 0.42);
+        }
+      }
+    } else {
+      latestTongue = { out: 0, left: 0, right: 0, up: 0, down: 0, cx: 0, cy: 0, detected: false };
+    }
+
+    updateTelemetryMeters(cats, latestTongue.out);
   }
+
+  drawLandmarksPiP(landmarks, latestTongue);
 
   // 2. Live Head Pose -> GNM-v4 Neck & Head Joints
   if (mirrorPose && result.facialTransformationMatrixes?.[0]?.data) {
@@ -950,18 +1013,18 @@ function updateSlotsUI() {
 // ---------------------------------------------------------------------------
 // Telemetry & Idle Animation
 // ---------------------------------------------------------------------------
-function updateTelemetryMeters(cats) {
+function updateTelemetryMeters(cats, tongueOutScore = 0) {
   const map = Object.create(null);
   for (let i = 0; i < cats.length; i++) map[cats[i].categoryName] = cats[i].score;
   const smile = Math.min(1, ((map.mouthSmileLeft || 0) + (map.mouthSmileRight || 0)) * 0.5);
   const jaw = Math.min(1, map.jawOpen || 0);
   const brow = Math.min(1, map.browInnerUp || 0);
-  const blink = Math.min(1, ((map.eyeBlinkLeft || 0) + (map.eyeBlinkRight || 0)) * 0.5);
+  const tongue = Math.min(1, tongueOutScore);
 
   el.meterSmile.style.width = `${Math.round(smile * 100)}%`;
   el.meterJaw.style.width = `${Math.round(jaw * 100)}%`;
   el.meterBrow.style.width = `${Math.round(brow * 100)}%`;
-  el.meterBlink.style.width = `${Math.round(blink * 100)}%`;
+  if (el.meterTongue) el.meterTongue.style.width = `${Math.round(tongue * 100)}%`;
 }
 
 function applyExpressionPreset(name) {
@@ -1040,7 +1103,8 @@ function animate(now) {
     targetPose.gazePitch = 0;
   }
 
-  // Add manual tongue controls on top
+  // Add manual tongue controls on top (screen-intuitive left/right + jaw clearance)
+  const jawIdx = solver.expressionIndex.get('jaw_drop');
   const tOutIdx = solver.expressionIndex.get('tongue_out');
   const tLeftIdx = solver.expressionIndex.get('tongue_left');
   const tRightIdx = solver.expressionIndex.get('tongue_right');
@@ -1049,9 +1113,12 @@ function animate(now) {
 
   for (let k = 0; k < solver.numExpression; k++) {
     let targetVal = exprSource ? exprSource[k] : 0;
+    if (k === jawIdx && tongueManual.out > 0.15) {
+      targetVal = Math.max(targetVal, tongueManual.out * 0.42);
+    }
     if (k === tOutIdx) targetVal = Math.max(targetVal, tongueManual.out);
-    if (k === tLeftIdx && tongueManual.lr < 0) targetVal = Math.max(targetVal, -tongueManual.lr);
-    if (k === tRightIdx && tongueManual.lr > 0) targetVal = Math.max(targetVal, tongueManual.lr);
+    if (k === tRightIdx && tongueManual.lr < 0) targetVal = Math.max(targetVal, -tongueManual.lr);
+    if (k === tLeftIdx && tongueManual.lr > 0) targetVal = Math.max(targetVal, tongueManual.lr);
     if (k === tUpIdx && tongueManual.ud > 0) targetVal = Math.max(targetVal, tongueManual.ud);
     if (k === tDownIdx && tongueManual.ud < 0) targetVal = Math.max(targetVal, -tongueManual.ud);
 
@@ -1225,6 +1292,9 @@ function bindEvents() {
   el.togglePose.addEventListener('change', () => {
     mirrorPose = el.togglePose.checked;
   });
+  el.toggleTongueTrack.addEventListener('change', () => {
+    trackTongueWebcam = el.toggleTongueTrack.checked;
+  });
   el.toggleMirror.addEventListener('change', () => {
     mirrorCamera = el.toggleMirror.checked;
     el.webcamVideoWrap.classList.toggle('mirrored', mirrorCamera);
@@ -1232,6 +1302,10 @@ function bindEvents() {
   el.sliderExprIntensity.addEventListener('input', () => {
     expressionIntensity = Number(el.sliderExprIntensity.value) / 100;
     el.valExprIntensity.textContent = `${expressionIntensity.toFixed(2)}x`;
+  });
+  el.sliderTongueSens.addEventListener('input', () => {
+    tongueSensitivity = Number(el.sliderTongueSens.value) / 100;
+    el.valTongueSens.textContent = `${tongueSensitivity.toFixed(2)}x`;
   });
   el.sliderSmoothing.addEventListener('input', () => {
     smoothingAlpha = Number(el.sliderSmoothing.value) / 100;

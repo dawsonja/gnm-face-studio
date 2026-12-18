@@ -239,3 +239,227 @@ export function sampleSkinToneFromVideo(videoOrCanvas, landmarks) {
   const toHex = (c) => Math.round(Math.max(0, Math.min(255, c * 255))).toString(16).padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
+
+// Inner lip contour loop in MediaPipe 468 topology
+const INNER_LIP_LOOP = [
+  78, 191, 80, 81, 82, 13, 312, 311, 310, 415,
+  308, 324, 318, 402, 317, 14, 87, 178, 88, 95,
+];
+
+// Reusable tiny offscreen canvas for zero-allocation 60fps tongue analysis
+let tongueCanvas = null;
+let tongueCtx = null;
+
+function pointInPolygon(px, py, polyX, polyY, n) {
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = polyX[i], yi = polyY[i];
+    const xj = polyX[j], yj = polyY[j];
+    const intersect = (yi > py) !== (yj > py) &&
+      px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-7) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Detects live tongue protrusion and direction (out, left, right, up, down) from the
+ * webcam frame by analyzing pink/red tissue inside the eroded inner-mouth opening and
+ * protruding over the lower lip compared against local chin skin tone.
+ */
+export function detectTongueFromVideo(video, landmarks, jawOpen, mirror = true, sensitivity = 1.0) {
+  const zero = { out: 0, left: 0, right: 0, up: 0, down: 0, cx: 0, cy: 0, detected: false };
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh || !landmarks) return zero;
+
+  const lmL = landmarks[78];   // inner right corner
+  const lmR = landmarks[308];  // inner left corner
+  const lmTop = landmarks[13]; // upper inner lip center
+  const lmBot = landmarks[14]; // lower inner lip center
+  const lmOuterTop = landmarks[0];
+  const lmOuterBot = landmarks[17];
+  const lmChin = landmarks[199];
+
+  const mouthWpx = Math.hypot((lmR.x - lmL.x) * vw, (lmR.y - lmL.y) * vh);
+  const innerHpx = Math.hypot((lmBot.x - lmTop.x) * vw, (lmBot.y - lmTop.y) * vh);
+  const openRatio = innerHpx / (mouthWpx || 1);
+
+  // Gate: mouth must be visibly parted so closed pink lips never false-trigger
+  if (openRatio < 0.085 && jawOpen < 0.13) {
+    return zero;
+  }
+
+  // Crop bounding box covering mouth + upper chin in video pixel space
+  const padX = mouthWpx * 0.25;
+  const minX = Math.max(0, Math.floor(Math.min(lmL.x, lmR.x) * vw - padX));
+  const maxX = Math.min(vw - 1, Math.ceil(Math.max(lmL.x, lmR.x) * vw + padX));
+  const minY = Math.max(0, Math.floor(lmOuterTop.y * vh - mouthWpx * 0.08));
+  const maxY = Math.min(vh - 1, Math.ceil(lmChin.y * vh));
+  const cropW = maxX - minX;
+  const cropH = maxY - minY;
+  if (cropW < 12 || cropH < 10) return zero;
+
+  const CW = 48;
+  const CH = 40;
+  if (!tongueCanvas) {
+    tongueCanvas = document.createElement('canvas');
+    tongueCanvas.width = CW;
+    tongueCanvas.height = CH;
+    tongueCtx = tongueCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  tongueCtx.drawImage(video, minX, minY, cropW, cropH, 0, 0, CW, CH);
+  const pixels = tongueCtx.getImageData(0, 0, CW, CH).data;
+
+  // Map inner lip polygon to crop coordinates & shrink slightly inward (14%) to avoid lip edge
+  const nPoly = INNER_LIP_LOOP.length;
+  const polyX = new Float32Array(nPoly);
+  const polyY = new Float32Array(nPoly);
+  let cxPoly = 0, cyPoly = 0;
+  for (let i = 0; i < nPoly; i++) {
+    const lm = landmarks[INNER_LIP_LOOP[i]];
+    const px = ((lm.x * vw - minX) / cropW) * CW;
+    const py = ((lm.y * vh - minY) / cropH) * CH;
+    polyX[i] = px;
+    polyY[i] = py;
+    cxPoly += px;
+    cyPoly += py;
+  }
+  cxPoly /= nPoly;
+  cyPoly /= nPoly;
+
+  let polyMinX = CW, polyMaxX = 0, polyMinY = CH, polyMaxY = 0;
+  for (let i = 0; i < nPoly; i++) {
+    polyX[i] = cxPoly + (polyX[i] - cxPoly) * 0.86;
+    polyY[i] = cyPoly + (polyY[i] - cyPoly) * 0.84;
+    if (polyX[i] < polyMinX) polyMinX = polyX[i];
+    if (polyX[i] > polyMaxX) polyMaxX = polyX[i];
+    if (polyY[i] < polyMinY) polyMinY = polyY[i];
+    if (polyY[i] > polyMaxY) polyMaxY = polyY[i];
+  }
+
+  // Measure local chin-side skin redness baseline from bottom-left & bottom-right corners of crop
+  let skinRedSum = 0, skinCnt = 0;
+  for (let y = CH - 8; y < CH - 1; y++) {
+    for (let x = 1; x < 7; x++) {
+      const o = (y * CW + x) * 4;
+      skinRedSum += pixels[o] - 0.52 * pixels[o + 1] - 0.48 * pixels[o + 2];
+      skinCnt++;
+    }
+    for (let x = CW - 7; x < CW - 1; x++) {
+      const o = (y * CW + x) * 4;
+      skinRedSum += pixels[o] - 0.52 * pixels[o + 1] - 0.48 * pixels[o + 2];
+      skinCnt++;
+    }
+  }
+  const skinRedBaseline = skinCnt > 0 ? skinRedSum / skinCnt : 16;
+
+  // Sub-lip protrusion zone (between outer lower lip and upper chin, middle 56% of mouth width)
+  const subMinX = Math.max(0, Math.floor(cxPoly - (polyMaxX - polyMinX) * 0.42));
+  const subMaxX = Math.min(CW - 1, Math.ceil(cxPoly + (polyMaxX - polyMinX) * 0.42));
+  const subMinY = Math.max(0, Math.floor(((lmOuterBot.y * vh - minY) / cropH) * CH));
+  const subMaxY = Math.min(CH - 2, Math.ceil(subMinY + (CH - subMinY) * 0.65));
+
+  // Scan inner-mouth opening + sub-lip protrusion zone
+  let innerCount = 0;
+  let innerScoreSum = 0;
+  let subCount = 0;
+  let subScoreSum = 0;
+  let wSum = 0, wxSum = 0, wySum = 0;
+
+  // Sensitivity scales thresholds slightly (default 1.0)
+  const sens = Math.max(0.5, Math.min(1.8, sensitivity));
+  const redFloor = 21 / Math.sqrt(sens);
+  const satFloor = 0.21 / Math.sqrt(sens);
+
+  const yStart = Math.max(0, Math.floor(polyMinY));
+  const yEnd = Math.min(CH - 1, Math.ceil(polyMaxY));
+  const xStart = Math.max(0, Math.floor(polyMinX));
+  const xEnd = Math.min(CW - 1, Math.ceil(polyMaxX));
+
+  for (let y = yStart; y <= yEnd; y++) {
+    for (let x = xStart; x <= xEnd; x++) {
+      if (!pointInPolygon(x + 0.5, y + 0.5, polyX, polyY, nPoly)) continue;
+      innerCount++;
+      const o = (y * CW + x) * 4;
+      const r = pixels[o], g = pixels[o + 1], b = pixels[o + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const redEx = r - 0.52 * g - 0.48 * b;
+      const sat = (r - Math.min(g, b)) / (r || 1);
+
+      // Must be brighter than dark throat shadow, redder/pinker than white teeth
+      if (r > 68 && luma > 44 && r > g + 14 && r > b + 12 && g >= b * 0.66) {
+        const pRed = Math.max(0, Math.min(1, (redEx - redFloor) / 26));
+        const pLuma = Math.max(0, Math.min(1, (luma - 44) / 38));
+        const pSat = Math.max(0, Math.min(1, (sat - satFloor) / 0.16));
+        const score = pRed * pLuma * pSat;
+        if (score > 0.05) {
+          innerScoreSum += score;
+          wSum += score;
+          wxSum += score * (x + 0.5);
+          wySum += score * (y + 0.5);
+        }
+      }
+    }
+  }
+
+  // Check protrusion over lower lip onto chin area (strong indicator of sticking tongue far out)
+  const subRedFloor = Math.max(24, skinRedBaseline + 16 / Math.sqrt(sens));
+  for (let y = subMinY; y <= subMaxY; y++) {
+    for (let x = subMinX; x <= subMaxX; x++) {
+      subCount++;
+      const o = (y * CW + x) * 4;
+      const r = pixels[o], g = pixels[o + 1], b = pixels[o + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const redEx = r - 0.52 * g - 0.48 * b;
+      const sat = (r - Math.min(g, b)) / (r || 1);
+      if (r > 72 && luma > 46 && redEx > subRedFloor && sat > satFloor && r > g + 18) {
+        const pSub = Math.max(0, Math.min(1, (redEx - subRedFloor) / 22));
+        subScoreSum += pSub;
+        const w = pSub * 1.4;
+        wSum += w;
+        wxSum += w * (x + 0.5);
+        wySum += w * (y + 0.5);
+      }
+    }
+  }
+
+  const innerFill = innerCount > 4 ? innerScoreSum / innerCount : 0;
+  const subFill = subCount > 4 ? subScoreSum / subCount : 0;
+
+  // Combine inner mouth pink fill + lower-lip protrusion with clean deadzone
+  const combined = (innerFill * 1.45 + subFill * 2.6) * sens;
+  const deadzone = 0.17;
+  const out = Math.max(0, Math.min(1.15, (combined - deadzone) * 2.5));
+
+  if (out < 0.04 || wSum < 0.1) {
+    return zero;
+  }
+
+  // Weighted centroid of detected tongue pixels in crop space
+  const tCx = wxSum / wSum;
+  const tCy = wySum / wSum;
+  const halfW = Math.max(4, (polyMaxX - polyMinX) * 0.5);
+  const halfH = Math.max(3, (polyMaxY - polyMinY) * 0.5);
+
+  const dx = Math.max(-1, Math.min(1, (tCx - cxPoly) / (halfW * 0.72)));
+  const dy = Math.max(-1, Math.min(1, (tCy - cyPoly) / (halfH * 0.85)));
+
+  // GNM-v4 convention: tongue_left = +X (right side of screen), tongue_right = -X (left side of screen)
+  const dirX = mirror ? -dx : dx;
+  const steerGain = Math.min(1, out * 1.15);
+
+  const left = dirX > 0.12 ? Math.min(1.0, (dirX - 0.12) * 1.35 * steerGain) : 0;
+  const right = dirX < -0.12 ? Math.min(1.0, (-dirX - 0.12) * 1.35 * steerGain) : 0;
+  const up = dy < -0.18 ? Math.min(0.95, (-dy - 0.18) * 1.25 * steerGain) : 0;
+  const down = (dy > 0.15 || subFill > 0.12)
+    ? Math.min(0.95, Math.max((dy - 0.15) * 1.15, subFill * 2.0) * steerGain)
+    : 0;
+
+  // Normalized [0,1] video coordinates of detected tongue tip for PiP visual feedback
+  const normCx = (minX + (tCx / CW) * cropW) / vw;
+  const normCy = (minY + (tCy / CH) * cropH) / vh;
+
+  return { out, left, right, up, down, cx: normCx, cy: normCy, detected: true };
+}
+
