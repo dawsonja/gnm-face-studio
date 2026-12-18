@@ -56,10 +56,11 @@ app.use(
 // Serve static public assets
 app.use(
   express.static(path.join(__dirname, 'public'), {
-    maxAge: '1h',
     setHeaders(res, filePath) {
       if (filePath.endsWith('.task') || filePath.endsWith('.json')) {
         res.setHeader('Cache-Control', 'public, max-age=86400');
+      } else {
+        res.setHeader('Cache-Control', 'no-cache');
       }
     },
   })

@@ -182,7 +182,7 @@ export function extractHeadEulerFromMatrix(mat4Data, mirror = true) {
   // Clamp to comfortable anatomical neck/head range and apply mirror sign
   const clamp = (v, lim) => Math.max(-lim, Math.min(lim, v));
   return {
-    pitch: clamp(-pitch * 0.85, 0.55),
+    pitch: clamp(pitch * 0.85, 0.55),
     yaw: clamp((mirror ? 1 : -1) * yaw * 0.9, 0.72),
     roll: clamp((mirror ? -1 : 1) * roll * 0.85, 0.48),
   };
